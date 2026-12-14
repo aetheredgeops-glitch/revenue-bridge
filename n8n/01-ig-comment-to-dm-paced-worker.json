@@ -1,0 +1,370 @@
+{
+  "name": "IG Comment-to-DM Paced Worker & 30m Sweep",
+  "nodes": [
+    {
+      "name": "Webhook: IG DM Push",
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        250,
+        300
+      ],
+      "parameters": {
+        "path": "ig-dm-push",
+        "httpMethod": "POST",
+        "responseMode": "onReceived"
+      },
+      "typeVersion": 2,
+      "id": "a73e021d1ada4ddb"
+    },
+    {
+      "name": "Code: Normalize Live Push",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Worker live push: {type:'ig.comment.queued', item:<ig_dm_queue row>}\nconst b = $input.first().json;\nconst item = b.item || b;\nif (!item || !item.comment_id) return [];\nreturn [{ json: { id: item.id, comment_id: item.comment_id, ig_user_id: item.ig_user_id, keyword: item.keyword, reply_text: item.reply_text } }];"
+      },
+      "typeVersion": 2,
+      "id": "19f12c6d8eb64cac"
+    },
+    {
+      "name": "Schedule: Every 30 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [
+        250,
+        560
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/30 * * * *"
+            }
+          ]
+        }
+      },
+      "typeVersion": 1.2,
+      "id": "be6c2a5b61e84c4f"
+    },
+    {
+      "name": "HTTP: Pull Pending DM Queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        480,
+        480
+      ],
+      "parameters": {
+        "url": "={{ $env.REVENUE_BRIDGE_URL }}/ig/queue/pending?limit=100",
+        "method": "GET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer={{ $env.SYNC_BEARER_TOKEN }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "74e3b8c91dca4f0c"
+    },
+    {
+      "name": "Code: Normalize Queue Items",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        700,
+        480
+      ],
+      "parameters": {
+        "jsCode": "// Worker returns {pending, items:[...]}; flatten to one item per queued DM.\nconst b = $input.first().json;\nconst items = Array.isArray(b.items) ? b.items : [];\nreturn items.filter(i => i.comment_id).map(i => ({ json: { id: i.id, comment_id: i.comment_id, ig_user_id: i.ig_user_id, keyword: i.keyword, reply_text: i.reply_text } }));"
+      },
+      "typeVersion": 2,
+      "id": "e2a8133b64f64f0e"
+    },
+    {
+      "name": "Code: Sweep List Active Media",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        480,
+        680
+      ],
+      "parameters": {
+        "jsCode": "// 30-min missed-comment sweep: media ids come from n8n env IG_MEDIA_IDS (comma-separated Reel/Post ids).\nconst ids = ($env.IG_MEDIA_IDS || '').split(',').map(s => s.trim()).filter(Boolean);\nreturn ids.map(media_id => ({ json: { media_id } }));"
+      },
+      "typeVersion": 2,
+      "id": "d3d0ff12f8ba499a"
+    },
+    {
+      "name": "HTTP: IG Graph List Comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        700,
+        680
+      ],
+      "parameters": {
+        "url": "=https://graph.facebook.com/v21.0/{{ $json.media_id }}/comments?fields=id,text,from,media&access_token={{ $env.IG_ACCESS_TOKEN }}&limit=100",
+        "method": "GET",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "0f2b7bf5ebe54aa9"
+    },
+    {
+      "name": "Code: Sweep Comments to Worker",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        920,
+        680
+      ],
+      "parameters": {
+        "jsCode": "// Hand sweep results to the Worker sweep ingress; D1 comment_id UNIQUE dedups anything already queued.\nconst b = $input.first().json;\nconst data = Array.isArray(b.data) ? b.data : [];\nreturn [{ json: { comments: data.map(c => ({ comment_id: c.id, text: c.text || '', ig_user_id: c.from?.id || null, media_id: c.media?.id || null })) } }];"
+      },
+      "typeVersion": 2,
+      "id": "b29abb391336401d"
+    },
+    {
+      "name": "HTTP: POST Swept Comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1140,
+        680
+      ],
+      "parameters": {
+        "url": "={{ $env.REVENUE_BRIDGE_URL }}/ig/sweep",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer={{ $env.SYNC_BEARER_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "49510ceaf4734bc4"
+    },
+    {
+      "name": "Code: Build Private Reply Requests",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1140,
+        380
+      ],
+      "parameters": {
+        "jsCode": "// Pacing: Worker caps queueing at <=500/hour (Meta cap 750/hr). Never add a human_agent tag:\n// Private Replies are 1 automated reply per comment within 7 days, sent via recipient.comment_id.\nconst CAP = 500;\nreturn $input.all().slice(0, CAP).map(item => ({ json: {\n  queue_id: item.json.id, comment_id: item.json.comment_id, ig_user_id: item.json.ig_user_id,\n  keyword: item.json.keyword, message_text: item.json.reply_text,\n} }));"
+      },
+      "typeVersion": 2,
+      "id": "560ccef433a142e4"
+    },
+    {
+      "name": "HTTP: IG Private Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1360,
+        380
+      ],
+      "parameters": {
+        "url": "=https://graph.facebook.com/v21.0/{{ $json.ig_user_id }}/messages?access_token={{ $env.IG_ACCESS_TOKEN }}",
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ recipient: { comment_id: $json.comment_id }, message: { text: $json.message_text } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "264b0dbff8f348c1",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "name": "Code: Build Ack",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1580,
+        380
+      ],
+      "parameters": {
+        "jsCode": "// Graph success returns {recipient_id, message_id}; errors arrive with Continue-on-Error output.\nconst src = $('Code: Build Private Reply Requests');\nreturn $input.all().map((item, i) => {\n  const orig = src.all()[item.pairedItem?.item ?? i]?.json || {};\n  const ok = Boolean($input.first().json?.message_id) || Boolean(item.json?.message_id);\n  return { json: { queue_id: orig.queue_id, status: ok ? 'sent' : 'failed', message_id: item.json?.message_id || null, error: ok ? null : (item.json?.error?.message || 'no message_id in Graph response') } };\n});"
+      },
+      "typeVersion": 2,
+      "id": "55454de1d9b74523"
+    },
+    {
+      "name": "HTTP: Ack DM Queue Row",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1800,
+        380
+      ],
+      "parameters": {
+        "url": "={{ $env.REVENUE_BRIDGE_URL }}/ig/queue/{{ $json.queue_id }}/ack",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer={{ $env.SYNC_BEARER_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ status: $json.status }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "e7f54e1630c046d2",
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Webhook: IG DM Push": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Live Push",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Live Push": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Private Reply Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule: Every 30 Minutes": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Pull Pending DM Queue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code: Sweep List Active Media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Pull Pending DM Queue": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Queue Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Queue Items": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Private Reply Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Sweep List Active Media": {
+      "main": [
+        [
+          {
+            "node": "HTTP: IG Graph List Comments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: IG Graph List Comments": {
+      "main": [
+        [
+          {
+            "node": "Code: Sweep Comments to Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Sweep Comments to Worker": {
+      "main": [
+        [
+          {
+            "node": "HTTP: POST Swept Comments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Private Reply Requests": {
+      "main": [
+        [
+          {
+            "node": "HTTP: IG Private Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: IG Private Reply": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Ack": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Ack DM Queue Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false
+}

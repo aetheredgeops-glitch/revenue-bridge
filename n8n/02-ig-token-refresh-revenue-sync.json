@@ -1,0 +1,279 @@
+{
+  "name": "IG 60-Day Token Refresh & Revenue Sync",
+  "nodes": [
+    {
+      "name": "Schedule: Every 50 Days (Token)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [
+        250,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 50
+            }
+          ]
+        }
+      },
+      "typeVersion": 1.2,
+      "id": "5e10b967a7184d86"
+    },
+    {
+      "name": "Code: Token Preflight",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "jsCode": "if (!$env.IG_ACCESS_TOKEN) return [{ json: { skipped: true, reason: 'IG_ACCESS_TOKEN env not set in n8n' } }];\nreturn [{ json: { present: true } }];"
+      },
+      "typeVersion": 2,
+      "id": "c9f79eea508649cb"
+    },
+    {
+      "name": "HTTP: Refresh Long-Lived Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        700,
+        300
+      ],
+      "parameters": {
+        "url": "=https://graph.facebook.com/v21.0/oauth/access_token?grant_type=fb_exchange_token&client_id={{ $env.IG_APP_ID }}&client_secret={{ $env.IG_APP_SECRET }}&fb_exchange_token={{ $env.IG_ACCESS_TOKEN }}",
+        "method": "GET",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "a9a0e8610f79426c",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "name": "Code: Surface Refreshed Token",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        920,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Long-lived IG tokens last 60 days; refreshing at day ~50 keeps the chain alive.\nconst b = $input.first().json;\nconst tok = b.access_token || '';\nlet stored = false;\ntry { const sd = $workflow.staticData; sd.igAccessTokenRefreshedAt = new Date().toISOString(); sd.igAccessTokenExpiresInSec = b.expires_in || null; stored = true; } catch {}\n// NOTE: rotate the refreshed token into the n8n IG_ACCESS_TOKEN env/credential (masked preview only is logged).\nreturn [{ json: { refreshed: Boolean(tok), token_preview: tok ? tok.slice(0, 6) + '\u2026' + tok.slice(-4) : null, expires_in_days: b.expires_in ? Math.round(b.expires_in / 86400) : null, static_data_saved: stored, action: tok ? 'Update n8n env IG_ACCESS_TOKEN with the refreshed token from the Graph response field shown in Executions output (check credential store), then confirm.' : (b.error?.message || 'refresh failed') } }];"
+      },
+      "typeVersion": 2,
+      "id": "4af3aa2566c14b09"
+    },
+    {
+      "name": "Schedule: Daily (Revenue Sync)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [
+        250,
+        560
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 8 * * *"
+            }
+          ]
+        }
+      },
+      "typeVersion": 1.2,
+      "id": "604e288279934893"
+    },
+    {
+      "name": "HTTP: Pull Unsynced Orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        480,
+        560
+      ],
+      "parameters": {
+        "url": "={{ $env.REVENUE_BRIDGE_URL }}/sync/pending?limit=100",
+        "method": "GET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer={{ $env.SYNC_BEARER_TOKEN }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "c272c95c6eaa43a7"
+    },
+    {
+      "name": "Code: Normalize Orders",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        700,
+        560
+      ],
+      "parameters": {
+        "jsCode": "const b = $input.first().json;\nconst orders = Array.isArray(b.orders) ? b.orders : [];\nreturn orders.map(o => ({ json: { id: o.id, provider: o.provider, event_id: o.event_id, buyer_email: o.buyer_email, product_slug: o.product_slug, amount: o.amount, currency: o.currency, status: o.status, product_file: o.product_file, created_at: o.created_at } }));"
+      },
+      "typeVersion": 2,
+      "id": "f16fe8c9ecd24bed"
+    },
+    {
+      "name": "Code: Write Local CRM/Sales Log",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        920,
+        560
+      ],
+      "parameters": {
+        "jsCode": "// Local CRM/log sink: keep the order row and mark it for Worker ack next.\nreturn $input.all().map(item => ({ json: { ...item.json, crm_logged_at: new Date().toISOString(), source: 'revenue-bridge-sync' } }));"
+      },
+      "typeVersion": 2,
+      "id": "ce4112b7710a4c72"
+    },
+    {
+      "name": "HTTP: Telegram Sales Log",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1140,
+        560
+      ],
+      "parameters": {
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: '\ud83d\udcb0 Revenue Bridge sync: order #' + $json.id + ' ' + $json.product_slug + ' \u00b7 ' + $json.amount + ' ' + $json.currency + ' \u00b7 ' + ($json.buyer_email || 'no email') }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "d3720f96b49a44c8",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "name": "HTTP: Ack Order Synced",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1360,
+        560
+      ],
+      "parameters": {
+        "url": "={{ $env.REVENUE_BRIDGE_URL }}/sync/orders/{{ $json.id }}/ack",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer={{ $env.SYNC_BEARER_TOKEN }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "typeVersion": 4.2,
+      "id": "ad2c140e50704d1a",
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Schedule: Every 50 Days (Token)": {
+      "main": [
+        [
+          {
+            "node": "Code: Token Preflight",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Token Preflight": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Refresh Long-Lived Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Refresh Long-Lived Token": {
+      "main": [
+        [
+          {
+            "node": "Code: Surface Refreshed Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule: Daily (Revenue Sync)": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Pull Unsynced Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Pull Unsynced Orders": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Orders": {
+      "main": [
+        [
+          {
+            "node": "Code: Write Local CRM/Sales Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Write Local CRM/Sales Log": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Telegram Sales Log",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP: Ack Order Synced",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Surface Refreshed Token": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": false
+}

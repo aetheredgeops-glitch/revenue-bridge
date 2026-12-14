@@ -1,0 +1,18 @@
+# Copy to .dev.vars for LOCAL wrangler dev only. Production: `wrangler secret put <NAME>` (never commit real values).
+RAZORPAY_WEBHOOK_SECRET=change-me-razorpay-webhook-secret
+GLOBAL_MOR_SECRET=change-me-global-mor-secret
+IG_VERIFY_TOKEN=change-me-random-verify-token
+IG_APP_SECRET=change-me-meta-app-secret
+IG_ACCESS_TOKEN=change-me-long-lived-ig-token
+SYNC_BEARER_TOKEN=change-me-random-sync-bearer-token
+DOWNLOAD_SECRET=change-me-random-download-signing-secret
+# Private download URLs (no R2): upload dist-products/*.zip to any host with unguessable/signed
+# links, then /download/:token 302-redirects here after the signed-token + max-5 counter checks.
+PRODUCT_URL_NOVA=https://your-private-host.example/nova-3-starter-kit.zip?token=change-me
+PRODUCT_URL_STACK=https://your-private-host.example/formguard-pro.zip?token=change-me
+# Optional overrides (defaults live in wrangler.toml [vars])
+# IG_KEYWORDS_JSON={"NOVA":"https://your-domain.example/nova-3-starter-kit","STACK":"https://your-domain.example/free-blueprint"}
+# N8N_ORDER_WEBHOOK_URL=https://<your-mac-tunnel-host>/webhook/revenue-order-paid
+# N8N_IG_WEBHOOK_URL=https://<your-mac-tunnel-host>/webhook/ig-dm-push
+# TELEGRAM_BOT_TOKEN=
+# TELEGRAM_CHAT_ID=

@@ -1,0 +1,26 @@
+# Revenue Bridge — $0/mo Cloudflare Worker + D1 only (free plan: Workers 100k req/day, D1 5GB).
+# Zero storage dependency and no credit card: product downloads 302-redirect to private
+# PRODUCT_URL_NOVA / PRODUCT_URL_STACK secret URLs (host the zips anywhere with unguessable links).
+name = "revenue-bridge"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+# After `wrangler d1 create revenue-bridge-db`, paste the returned database_id below.
+[[d1_databases]]
+binding = "DB"
+database_name = "revenue-bridge-db"
+database_id = "278f9a0a-452a-44c6-9785-81351f559bc3"
+migrations_dir = "migrations"
+
+[vars]
+# Public links delivered in IG private replies. Override per keyword with IG_KEYWORDS_JSON (see SETUP_KEYS.md).
+PRODUCT_LINK_NOVA = "https://your-domain.example/nova-3-starter-kit"
+PRODUCT_LINK_STACK = "https://your-domain.example/free-blueprint"
+IG_PACING_CAP_PER_HOUR = "500"
+DOWNLOAD_MAX_DOWNLOADS = "5"
+DOWNLOAD_TTL_HOURS = "24"
+# Optional: relay targets. Empty = D1-only queueing (n8n pulls via /sync/pending when the Mac wakes).
+N8N_ORDER_WEBHOOK_URL = ""
+N8N_IG_WEBHOOK_URL = ""
+TELEGRAM_BOT_TOKEN = ""
+TELEGRAM_CHAT_ID = ""

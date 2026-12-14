@@ -1,0 +1,34 @@
+{
+  "name": "revenue-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "$0 Cloudflare Worker revenue bridge (no credit card, zero R2): Razorpay + Global MoR webhooks, signed-token 302 delivery to secret product URLs, Instagram Comment-to-DM queue, n8n relay with D1 offline queue",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --port 8787",
+    "dev:remote": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types src/worker-configuration.d.ts",
+    "db:migrate:local": "wrangler d1 migrations apply revenue-bridge-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply revenue-bridge-db --remote",
+    "db:exec:local": "wrangler d1 execute revenue-bridge-db --local --file=schema.sql",
+    "test": "vitest run",
+    "test:integration": "node tests/integration.mjs",
+    "verify:n8n": "node scripts/verify-n8n.mjs",
+    "build:products": "python3 scripts/build-products.py"
+  },
+  "dependencies": {
+    "hono": "^4.6.14"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20241205.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "wrangler": "^4.0.0"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true,
+    "esbuild@0.28.2": true,
+    "workerd@1.20261208.1": true
+  }
+}
